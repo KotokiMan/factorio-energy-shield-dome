@@ -51,6 +51,7 @@ script.on_event(defines.events.on_entity_damaged, shield.on_damaged)
 
 -- Ripples are animated only while there are any.
 script.on_event(defines.events.on_tick, function(event)
+  pool.tick_inputs()
   if storage.ripples and storage.ripples[1] then
     render.tick_ripples(event.tick)
   end

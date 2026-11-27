@@ -40,6 +40,12 @@ remnants.animation = {
 }
 data:extend({ remnants })
 
+local max_quality_level = 0
+for _, quality in pairs(data.raw["quality"] or {}) do
+  if (quality.level or 0) > max_quality_level then max_quality_level = quality.level end
+end
+local max_input_flow = config.input_flow * (1 + max_quality_level * config.quality_input_bonus)
+
 local function joules(value)
   return string.format("%.0fJ", value)
 end
@@ -72,7 +78,8 @@ data:extend({
       type = "electric",
       usage_priority = "secondary-input",
       buffer_capacity = joules(config.base_buffer),
-      input_flow_limit = watts(config.input_flow),
+      -- Ceiling for the best quality; the actual rate is metered by script (pool.tick_inputs).
+      input_flow_limit = watts(max_input_flow),
       output_flow_limit = "0W",
       drain = "0W",
     },

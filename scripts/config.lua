@@ -5,6 +5,10 @@ return {
   -- Generator
   base_buffer = 5e9,           -- per generator; generators on one dome add up
   input_flow = 500e6,          -- max recharge per generator
+  -- Smooth grid draw (see pool.smooth_input)
+  draw_smoothing = 0.1,        -- share of the new spending folded into the average each update (~1.7 s)
+  refill_seconds = 3,          -- a buffer deficit is refilled over about this time
+  input_ramp = 0.05,           -- input limit moves at most this share of max input per update (0..max in ~3 s)
 
   -- Dome energy
   deploy_per_tile = 0.25e6,    -- one-off cost per tile of dome area while growing

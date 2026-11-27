@@ -142,9 +142,77 @@ local function destroy_edges(dome)
   dome.edges = {}
 end
 
-local EDGE_ALPHA = { front = 0.85, back = 0.3, line = 0.75, halo_arc = 0.16, halo_line = 0.14 }
-local HALO_WIDTH = 0.7    -- tiles inside the edge
-local HALO_LINE_PX = 14
+local EDGE_ALPHA = { front = 0.85, back = 0.3, line = 0.75 }
+
+-- Merged domes cannot use the glow sprite (its rim would show inside the neighbour).
+-- Instead the same soft rim is built from bands along the visible outline only, so the
+-- merged shape keeps its volume and has no inner seams (like the lightning rod zones).
+local BAND_DEPTH = 0.16          -- x r: how far the rim glow reaches inside the edge
+local BAND_MIN_DEPTH = 2         -- tiles
+local BAND_ALPHA = { 0.20, 0.12, 0.07, 0.04, 0.02 }   -- outermost first
+for i, a in pairs(BAND_ALPHA) do
+  EDGE_ALPHA["band" .. i] = a
+end
+
+-- Point on the screen silhouette at angle t, scaled by s (1 = the edge).
+local function silhouette_point(c, r, t, s)
+  local y = sin(t)
+  if y < 0 then y = y * K end
+  return { x = c.x + s * r * cos(t), y = c.y + s * r * y }
+end
+
+-- Rim glow of a merged dome: triangle strips for every visible run of every band.
+local function build_bands(sh, others, edges)
+  local c, r, surface = sh.position, sh.radius, sh.entity.surface
+  local depth = max(BAND_MIN_DEPTH, BAND_DEPTH * r) / r
+  local count = #BAND_ALPHA
+  local n = max(64, math.ceil(2 * PI * r / 1.5))
+  local step = 2 * PI / n
+  -- A slice of the rim is drawn if its outer edge and its deepest point are both
+  -- outside every neighbour's silhouette.
+  local visible = {}
+  for i = 0, n - 1 do
+    local t = step * (i + 0.5)
+    visible[i] = not hidden(silhouette_point(c, r, t, 1), others, in_silhouette)
+      and not hidden(silhouette_point(c, r, t, 1 - depth), others, in_silhouette)
+  end
+  -- Runs of visible slices (wrapping around 0).
+  local start = 0
+  for i = 0, n - 1 do
+    if not visible[i] then start = i break end
+  end
+  local runs, from = {}, nil
+  for k = 1, n do
+    local i = (start + k) % n
+    if visible[i] then
+      from = from or (start + k)
+    elseif from then
+      runs[#runs + 1] = { from, start + k }
+      from = nil
+    end
+  end
+  if from then runs[#runs + 1] = { from, start + n + 1 } end
+  if #runs == 0 and visible[0] then runs[1] = { 0, n } end
+
+  for band = 1, count do
+    local s_out = 1 - depth * (band - 1) / count
+    local s_in = 1 - depth * band / count
+    for _, run in pairs(runs) do
+      local vertices = {}
+      for i = run[1], run[2] do
+        local t = step * i
+        vertices[#vertices + 1] = silhouette_point(c, r, t, s_out)
+        vertices[#vertices + 1] = silhouette_point(c, r, t, s_in)
+      end
+      local kind = "band" .. band
+      local obj = rendering.draw_polygon({
+        color = edge_color(EDGE_ALPHA[kind]), vertices = vertices, surface = surface,
+      })
+      apply_glow_visibility(obj)
+      edges[#edges + 1] = { kind = kind, obj = obj }
+    end
+  end
+end
 
 local function build_edges(sh, others, b)
   local dome, ent, c, r = sh.dome, sh.entity, sh.position, sh.radius
@@ -152,22 +220,12 @@ local function build_edges(sh, others, b)
   destroy_edges(dome)
   local edges = dome.edges
   -- Ground contact line: front (south) half bright, back half faint behind the dome.
-  -- Merged domes cannot use the glow sprite (it would show inside the neighbour), so a
-  -- soft halo follows the visible outline instead.
   local merged = #others > 0
   for _, run in pairs(arc_runs(c, r, 0, PI, others, in_silhouette)) do
     edges[#edges + 1] = { kind = "front", obj = rendering.draw_arc({
       color = edge_color(EDGE_ALPHA.front * b), min_radius = r - ARC_HALF_WIDTH, max_radius = r + ARC_HALF_WIDTH,
       start_angle = run[1], angle = run[2] - run[1], target = ent, surface = surface,
     }) }
-    if merged then
-      local halo = rendering.draw_arc({
-        color = edge_color(EDGE_ALPHA.halo_arc * b), min_radius = r - HALO_WIDTH, max_radius = r,
-        start_angle = run[1], angle = run[2] - run[1], target = ent, surface = surface,
-      })
-      apply_glow_visibility(halo)
-      edges[#edges + 1] = { kind = "halo_arc", obj = halo }
-    end
   end
   for _, run in pairs(arc_runs(c, r, PI, 2 * PI, others, on_ground_inside)) do
     edges[#edges + 1] = { kind = "back", obj = rendering.draw_arc({
@@ -183,15 +241,10 @@ local function build_edges(sh, others, b)
         color = edge_color(EDGE_ALPHA.line * b), width = 1.5,
         from = ellipse_point(c, r, i - 1), to = ellipse_point(c, r, i), surface = surface,
       }) }
-      if merged then
-        local halo = rendering.draw_line({
-          color = edge_color(EDGE_ALPHA.halo_line * b), width = HALO_LINE_PX,
-          from = ellipse_point(c, r, i - 1), to = ellipse_point(c, r, i), surface = surface,
-        })
-        apply_glow_visibility(halo)
-        edges[#edges + 1] = { kind = "halo_line", obj = halo }
-      end
     end
+  end
+  if merged then
+    build_bands(sh, others, edges)
   end
 end
 
@@ -266,7 +319,7 @@ function M.refresh_glow_visibility()
     if dome and dome.glow and dome.glow.valid then
       if not dome.merged then apply_glow_visibility(dome.glow) end
       for _, item in pairs(dome.edges or {}) do
-        if item.kind == "halo_arc" or item.kind == "halo_line" then apply_glow_visibility(item.obj) end
+        if item.kind:find("band", 1, true) == 1 then apply_glow_visibility(item.obj) end
       end
     end
   end

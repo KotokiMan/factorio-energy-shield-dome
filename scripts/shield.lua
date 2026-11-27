@@ -509,6 +509,10 @@ function M.update_all()
       if sh.role == "primary" then
         update(sh)
       end
+      -- Supports are smoothed together with their dome.
+      if storage.shields[id] and sh.role ~= "support" then
+        pool.smooth_input(sh)
+      end
       if storage.shields[id] then
         map.ensure_icon(sh)
         local primary = sh.role == "support" and storage.shields[sh.primary_id] or sh
@@ -609,13 +613,15 @@ end
 function M.on_damaged(event)
   local ent = event.entity
   if not (ent and ent.valid) then return end
+  if not next(storage.shields) then return end
   local damage = event.final_damage_amount
-  if damage <= 0 or not next(storage.shields) then return end
+  local is_barrier = ent.name == shared.barrier
+  if damage <= 0 and (is_barrier or event.original_damage_amount <= 0) then return end
 
   local cause = event.cause
   local by_enemy = cause and cause.valid and ent.force.is_enemy(cause.force) or false
 
-  if ent.name == shared.barrier then
+  if is_barrier then
     ent.health = ent.max_health
     -- Everything that hits the dome costs energy (enemy attacks, our own bombs
     -- going off nearby), except our own fire, so burning ground at the edge
@@ -649,11 +655,39 @@ function M.on_damaged(event)
 
   local sh = covering_shield(ent.surface_index, ent.force_index, ent.position)
   if not sh then return end
+
+  -- Personal / vehicle energy shields soak a hit before health does (the event may then
+  -- carry 0 damage). Inside the dome the dome pays for that part and refills the shields.
+  -- The exact soaked amount is not reported; it is at most the raw damage and at most
+  -- what the shields are missing now.
+  local grid = ent.grid
+  local shield_hit = 0
+  if grid and grid.max_shield > 0 then
+    shield_hit = max(0, min(grid.max_shield - grid.shield, event.original_damage_amount))
+  end
+  -- If the shields are not empty they took the whole hit: health was not touched.
+  local health_hit = (shield_hit > 0 and grid.shield > 0) and 0 or damage
+  if health_hit <= 0 and shield_hit <= 0 then return end
+
   -- Legs of Gleba stompers reaching over the edge: the dome takes it at a discount.
   local factor = (by_enemy and cause.type == "spider-unit" and event.damage_type.name == "impact")
     and config.stomp_cost_factor or 1
-  local share = absorb(sh, damage, edge_point(sh, ent.position, cause), by_enemy, ent, factor)
-  if share > 0 and ent.valid then
+  local total = health_hit + shield_hit
+  local share = absorb(sh, total, edge_point(sh, ent.position, cause), by_enemy, ent, factor)
+  if share > 0 and ent.valid and shield_hit > 0 then
+    local refill = shield_hit * share
+    for _, eq in pairs(grid.equipment) do
+      if refill <= 0 then break end
+      local missing = eq.max_shield - eq.shield
+      if missing > 0 then
+        local add = min(missing, refill)
+        eq.shield = eq.shield + add
+        refill = refill - add
+      end
+    end
+  end
+  damage = health_hit
+  if share > 0 and damage > 0 and ent.valid then
     -- Health is clamped at 0, so on overkill the pre-hit health is unknown;
     -- it was at most min(max_health, damage).
     local health = ent.health
@@ -672,8 +706,8 @@ end
 function M.add(entity, tags)
   local id = entity.unit_number
   local quality_level = entity.quality.level
-  entity.electric_buffer_size = config.base_buffer * (1 + quality_level * config.quality_buffer_bonus)
-  entity.input_flow_limit = config.input_flow * (1 + quality_level * config.quality_input_bonus) / 60  -- J per tick
+  -- Grid input is metered every tick through the buffer size (pool.tick_inputs).
+  entity.electric_buffer_size = 0
   local sh = {
     id = id,
     entity = entity,

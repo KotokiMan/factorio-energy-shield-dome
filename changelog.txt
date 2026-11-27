@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.1
+Date: 2026-11-27
+  Bugfixes:
+    - Smoothed power consumption: the generator now draws power evenly instead of in spikes.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.0
 Date: 2026-11-13
   Major Features:
